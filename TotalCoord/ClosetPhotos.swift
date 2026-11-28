@@ -5,13 +5,14 @@ import SwiftUI
 import UIKit
 
 /// 服の写真（K-TC2）。家の PC の GET /style/photo/<id> を、品ごとに端末にしまっておく。
-/// 帳簿の photo.file が変わったら取り直す（古いものは消す）。
+/// 帳簿の photo の file・src・sure のどれかが変わったら取り直す（古いものは消す）。photo.file はいつも "<id>.jpg" で、
+/// お店の写真から自分の写真に変わっても同じ名前のまま（tc-pc。2026-11-28）。写真を足した（POST が 200）あとは必ず取り直す。
 @MainActor
 @Observable
 final class PhotoStore {
     /// 一覧に出す小さめの絵（長い辺 800px まで）。id → 絵
     private(set) var thumbs: [String: UIImage] = [:]
-    /// thumbs の絵がどの写真（photo.file）のものか
+    /// thumbs の絵がどの写真（photo の file・src・sure）のものか
     @ObservationIgnored private var thumbFiles: [String: String] = [:]
     @ObservationIgnored private var loading: Set<String> = []
 
@@ -27,11 +28,25 @@ final class PhotoStore {
     private static func prefix(_ id: String) -> String { safe(id) + "__" }
 
     private static func fileURL(_ item: WardrobeItem) -> URL? {
-        guard let photo = item.photo else { return nil }
-        return dir.appendingPathComponent(prefix(item.id) + safe(photo.file ?? "photo") + ".jpg")
+        guard item.photo != nil else { return nil }
+        return dir.appendingPathComponent(prefix(item.id) + safe(key(item)) + ".jpg")
     }
 
-    private static func key(_ item: WardrobeItem) -> String { item.photo?.file ?? "photo" }
+    private static func key(_ item: WardrobeItem) -> String {
+        let p = item.photo
+        return [p?.file ?? "photo", p?.src ?? "", p?.sure ?? ""].joined(separator: "-")
+    }
+
+    /// 端末にしまった写真を捨てる（写真を足したあと。次の load で家の PC から取り直す）
+    func forget(_ id: String) {
+        thumbs[id] = nil
+        thumbFiles[id] = nil
+        let fm = FileManager.default
+        let head = Self.prefix(id)
+        for name in (try? fm.contentsOfDirectory(atPath: Self.dir.path)) ?? [] where name.hasPrefix(head) {
+            try? fm.removeItem(at: Self.dir.appendingPathComponent(name))
+        }
+    }
 
     /// 一覧に出す絵（いまの写真のものだけ）
     func thumb(for item: WardrobeItem) -> UIImage? {
@@ -224,7 +239,7 @@ struct WardrobeTile: View {
             }
         }
         .contentShape(Rectangle())
-        .task(id: item.photo?.file) { await photos.load(item, pc: pc) }
+        .task(id: item.photo) { await photos.load(item, pc: pc) }
     }
 }
 
@@ -324,7 +339,7 @@ struct ItemDetailView: View {
         }
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: item.photo?.file) { await photos.load(item, pc: pc) }
+        .task(id: item.photo) { await photos.load(item, pc: pc) }
         .onChange(of: pickerItem) { _, picked in
             guard let picked else { return }
             Task {
@@ -363,7 +378,10 @@ struct ItemDetailView: View {
         do {
             try await pc.addPhoto(itemID, jpeg: jpeg)
             message = "写真を家の PC に送りました。"
+            // 足した写真は file の名前が同じままのことがあるので、しまっていた写真を捨てて必ず取り直す
+            photos.forget(itemID)
             await store.refresh(pc)
+            await photos.load(item, pc: pc)
         } catch HomePC.Failure.notFound {
             message = "この品は家の PC の帳簿に見つかりませんでした。帳簿を新しくします。"
             await store.refresh(pc)
