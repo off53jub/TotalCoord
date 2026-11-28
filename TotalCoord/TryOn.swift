@@ -41,7 +41,8 @@ final class TryOnModel {
         case sending
         case waiting(id: String, since: Date, status: String)
         case done(id: String, images: [Data])
-        case failed(title: String, detail: String?)
+        /// recheckable: 頼みの id を覚えていて、「もう一度見る」で続きを見られる（アプリがあきらめても家の PC は作り続ける）
+        case failed(title: String, detail: String?, recheckable: Bool = false)
     }
 
     var selfPhoto: UIImage?
@@ -51,8 +52,10 @@ final class TryOnModel {
     private(set) var phase: Phase = .idle
 
     static let maxRefs = 3
-    /// アプリ側の待ちの上限（10 分）。超えたら「今は作れませんでした」
-    static let giveUpAfter: TimeInterval = 600
+    /// アプリ側の待ちの上限（tc-pc のおすすめ。2026-11-28）: 順番待ち（queued）は送ってから 30 分、作り始め（running）から 12 分。
+    /// 家の PC は 1 件ずつ作るので、前に頼みがあると queued のまま 5 分以上待つことがある
+    static let queuedLimit: TimeInterval = 30 * 60
+    static let runningLimit: TimeInterval = 12 * 60
     private static let pendingIDKey = "tryOnPendingID"
     private static let pendingSinceKey = "tryOnPendingSince"
 
@@ -99,6 +102,17 @@ final class TryOnModel {
         task = Task { await poll(pc, id: id, since: since) }
     }
 
+    /// あきらめた・つながらなかった頼みの続きを、もう一度見にいく（id は覚えている）
+    func recheck(_ pc: HomePC) {
+        guard !isBusy, let id = UserDefaults.standard.string(forKey: Self.pendingIDKey) else { return }
+        task?.cancel()
+        let since = Date()
+        phase = .waiting(id: id, since: since, status: "queued")
+        task = Task { await poll(pc, id: id, since: since) }
+    }
+
+    var hasPending: Bool { UserDefaults.standard.string(forKey: Self.pendingIDKey) != nil }
+
     /// できた絵・失敗の知らせを片づけて、写真を選ぶところに戻す（選んだ写真は残す）
     func dismissResult() {
         guard !isBusy else { return }
@@ -121,10 +135,14 @@ final class TryOnModel {
 
     private func poll(_ pc: HomePC, id: String, since: Date) async {
         var unreachableSince: Date?
+        var runningSince: Date?
         while !Task.isCancelled {
-            if Date().timeIntervalSince(since) > Self.giveUpAfter {
-                forgetPending()
-                phase = .failed(title: Self.title(for: "timeout"), detail: "10 分待ってもできあがりませんでした。少し時間をおいて、もう一度送ってください。")
+            if let started = runningSince, Date().timeIntervalSince(started) > Self.runningLimit {
+                phase = .failed(title: "まだできあがりません", detail: "作り始めてから 12 分たちました。家の PC は作り続けているので、少ししてから「もう一度見る」を押してください。", recheckable: true)
+                return
+            }
+            if runningSince == nil, Date().timeIntervalSince(since) > Self.queuedLimit {
+                phase = .failed(title: "まだ順番を待っています", detail: "30 分たっても作り始められませんでした。家の PC にほかの頼みがたまっているのかもしれません。少ししてから「もう一度見る」を押してください。", recheckable: true)
                 return
             }
             do {
@@ -132,7 +150,8 @@ final class TryOnModel {
                 unreachableSince = nil
                 switch s.status {
                 case "queued", "running":
-                    phase = .waiting(id: id, since: since, status: s.status)
+                    if s.status == "running", runningSince == nil { runningSince = Date() }
+                    phase = .waiting(id: id, since: runningSince ?? since, status: s.status)
                 case "ok":
                     var images: [Data] = []
                     let count = max(1, s.images?.count ?? 1)
@@ -141,10 +160,11 @@ final class TryOnModel {
                             images.append(data)
                         }
                     }
-                    forgetPending()
                     if images.isEmpty {
-                        phase = .failed(title: "絵を受け取れませんでした", detail: "家の PC では絵ができています。少ししてから、もう一度送ってください。")
+                        // 絵は家の PC にある。id を覚えたままにして、あとで取り直せるようにする
+                        phase = .failed(title: "絵を受け取れませんでした", detail: "家の PC では絵ができています。少ししてから「もう一度見る」を押してください。", recheckable: true)
                     } else {
+                        forgetPending()
                         phase = .done(id: id, images: images)
                     }
                     return
@@ -168,7 +188,7 @@ final class TryOnModel {
                 let first = unreachableSince ?? Date()
                 unreachableSince = first
                 if Date().timeIntervalSince(first) > 120 {
-                    phase = .failed(title: "家の PC につながりません", detail: "絵は家の PC で作られているかもしれません。つながったら、このタブを開き直すと続きを待ちます。")
+                    phase = .failed(title: "家の PC につながりません", detail: "絵は家の PC で作られているかもしれません。つながったら「もう一度見る」を押してください。", recheckable: true)
                     return
                 }
             }
@@ -193,7 +213,8 @@ final class TryOnModel {
         case "bad": base = "写真の枚数（1〜4 枚）や、写真が開けるかを見直してください。"
         default: base = "少し時間をおいて、もう一度送ってください。"
         }
-        if let say, !say.isEmpty { return base + "\n家の PC から: " + say }
+        // 家の PC の一言（say）があれば、それをそのまま出す（tc-pc の頼み）
+        if let say, !say.isEmpty { return say }
         return base
     }
 }
@@ -391,7 +412,7 @@ struct TryOnView: View {
             } footer: {
                 Text("絵の丈や太さは当てになりません。サイズは帳簿の実寸で見てください。")
             }
-        case .failed(let title, let detail):
+        case .failed(let title, let detail, let recheckable):
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(title, systemImage: "exclamationmark.triangle")
@@ -400,6 +421,9 @@ struct TryOnView: View {
                     if let detail { Text(detail).font(.subheadline) }
                 }
                 .padding(.vertical, 4)
+                if recheckable && model.hasPending {
+                    Button("もう一度見る") { model.recheck(pc) }
+                }
                 Button("閉じる") { model.dismissResult() }
             }
         }

@@ -28,7 +28,7 @@
 | `GET /hello` | つながるかの確かめ（LifeLog と同じ）。features に `"style"` があれば K-TC に対応 |
 | `GET /style/wardrobe` | 404 `{"error"}` は帳簿がまだ無い。200 は母艦の `private/style/wardrobe.json` そのまま（`{"version","generated_at","counts","empty","items":[{"id","cat","name","color","size","note","sure"}]}`） |
 | `POST /style/tryon` | multipart: `kind`＝outfit\|hair\|makeup、`ask`＝任意の文（空なら送らない・500 字まで）、`photo` を順に 1〜4 枚（1 枚目が今の自分。JPEG だけ・1 枚 15MB まで。アプリは長い辺 2048px に縮める）→ `{"id","status":"queued"}`／400・413・503 `{"error"}` |
-| `GET /style/tryon/<id>` | `{"id","status":"queued\|running\|ok\|login\|limit\|timeout\|failed\|bad","say","images":["<id>-1.jpg"]}`。404 は知らない id。アプリは 15 秒おきに見て、10 分で諦める |
+| `GET /style/tryon/<id>` | `{"id","status":"queued\|running\|ok\|login\|limit\|timeout\|failed\|bad","say","images":["<id>-1.jpg"]}`。404 は知らない id。アプリは 15 秒おきに見る。順番待ち（queued）は送ってから 30 分・作り始め（running）から 12 分であきらめるが、id は覚えておき「もう一度見る」で続きを取れる（家の PC は作り続ける）。失敗のときは say をそのまま出す |
 | `GET /style/tryon/<id>/image/<n>` | JPEG（n は 1 から） |
 
 ## 組み立てと配信
