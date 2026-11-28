@@ -9,7 +9,7 @@
 ## 最初の版（0.1）の画面
 
 - **クローゼット**: 家の PC の服の帳簿（`GET /style/wardrobe`）を種類ごとに一覧。「たぶん」の印は「たぶんある」。「もう無い」は畳んで下に。前に受け取った帳簿は、つながらないときも見られる。
-- **試着**: 1 枚目＝自分の写真、2 枚目から＝服や理想の写真（3 枚まで。カメラかライブラリ）→ 種類（服を着た全身／髪だけ／メイクだけ）→ 送る → 待つ（2〜3 分。進みを出す）→ できた絵を見る・写真に保存・共有。
+- **試着**: 1 枚目＝自分の写真、2 枚目から＝服や理想の写真（3 枚まで。カメラかライブラリ）→ 種類（服を着た全身／髪だけ／メイクだけ）→ 送る → 待つ（4〜5 分。進みを出す）→ できた絵を見る・写真に保存・共有。
   失敗は家の PC の status に合わせて出す: login＝「家の PC の Claude のログインが切れています」・limit＝「今日はもう作れません」・failed／timeout＝「今は作れませんでした」。
 - **設定**: 家の PC のアドレスと鍵。LifeLog アプリと同じやり方（下）。
 
@@ -28,7 +28,7 @@
 | `GET /hello` | つながるかの確かめ（LifeLog と同じ）。features に `"style"` があれば K-TC に対応 |
 | `GET /style/wardrobe` | 404 `{"error"}` は帳簿がまだ無い。200 は母艦の `private/style/wardrobe.json` そのまま（`{"version","generated_at","counts","empty","items":[{"id","cat","name","color","size","note","sure"}]}`） |
 | `POST /style/tryon` | multipart: `kind`＝outfit\|hair\|makeup、`ask`＝任意の文（空なら送らない・500 字まで）、`photo` を順に 1〜4 枚（1 枚目が今の自分。JPEG だけ・1 枚 15MB まで。アプリは長い辺 2048px に縮める）→ `{"id","status":"queued"}`／400・413・503 `{"error"}` |
-| `GET /style/tryon/<id>` | `{"id","status":"queued\|running\|ok\|login\|limit\|timeout\|failed\|bad","say","images":["<id>-1.jpg"]}`。404 は知らない id。アプリは 5 秒おきに見て、10 分で諦める |
+| `GET /style/tryon/<id>` | `{"id","status":"queued\|running\|ok\|login\|limit\|timeout\|failed\|bad","say","images":["<id>-1.jpg"]}`。404 は知らない id。アプリは 15 秒おきに見て、10 分で諦める |
 | `GET /style/tryon/<id>/image/<n>` | JPEG（n は 1 から） |
 
 ## 組み立てと配信

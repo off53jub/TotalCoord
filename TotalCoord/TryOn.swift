@@ -172,7 +172,7 @@ final class TryOnModel {
                     return
                 }
             }
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(15))
         }
     }
 
@@ -303,7 +303,7 @@ struct TryOnView: View {
                     }
                     .disabled(!model.canSend(pc))
                 } footer: {
-                    Text("写真は、このボタンを押したときだけ家の PC に送ります。1 枚できるまで 2〜3 分ほどかかります。")
+                    Text("写真は、このボタンを押したときだけ家の PC に送ります。できるまで 4〜5 分ほどかかります。")
                 }
             }
             .navigationTitle("試着")
@@ -368,9 +368,9 @@ struct TryOnView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(status == "running" ? "絵を作っています" : "順番を待っています")
                             .font(.headline)
-                        // 1 枚 2〜3 分ほど。150 秒で 9 割まで進め、そのあとはゆっくり
-                        ProgressView(value: min(0.97, elapsed < 150 ? elapsed / 150 * 0.9 : 0.9 + (elapsed - 150) / 4500))
-                        Text("\(Int(elapsed) / 60) 分 \(String(format: "%02d", Int(elapsed) % 60)) 秒たちました（いつもは 2〜3 分ほどです）")
+                        // 1 回 4〜5 分ほど（2026-11-28 に家の PC で実測）。300 秒で 9 割まで進め、そのあとはゆっくり
+                        ProgressView(value: min(0.97, elapsed < 300 ? elapsed / 300 * 0.9 : 0.9 + (elapsed - 300) / 4500))
+                        Text("\(Int(elapsed) / 60) 分 \(String(format: "%02d", Int(elapsed) % 60)) 秒たちました（いつもは 4〜5 分ほどです）")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Text("ほかのアプリに移っても大丈夫です。戻ってきたら続きを待ちます。")
