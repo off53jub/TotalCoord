@@ -25,10 +25,10 @@
 
 | 口 | 中身 |
 |---|---|
-| `GET /hello` | つながるかの確かめ（LifeLog と同じ） |
-| `GET /style/wardrobe` | 母艦の `private/style/wardrobe.json` そのまま（`{"version","generated_at","counts","empty","items":[{"id","cat","name","color","size","note","sure"}]}`） |
-| `POST /style/tryon` | multipart: `kind`＝outfit\|hair\|makeup、`ask`＝任意の文（空なら送らない）、`photo` を順に 1〜4 枚（JPEG・長い辺 2048px まで）→ `{"id","status":"queued"}` |
-| `GET /style/tryon/<id>` | `{"id","status":"queued\|running\|ok\|login\|limit\|timeout\|failed\|bad","say","images":["<id>-1.jpg"]}`。アプリは 5 秒おきに見て、10 分で諦める |
+| `GET /hello` | つながるかの確かめ（LifeLog と同じ）。features に `"style"` があれば K-TC に対応 |
+| `GET /style/wardrobe` | 404 `{"error"}` は帳簿がまだ無い。200 は母艦の `private/style/wardrobe.json` そのまま（`{"version","generated_at","counts","empty","items":[{"id","cat","name","color","size","note","sure"}]}`） |
+| `POST /style/tryon` | multipart: `kind`＝outfit\|hair\|makeup、`ask`＝任意の文（空なら送らない・500 字まで）、`photo` を順に 1〜4 枚（1 枚目が今の自分。JPEG だけ・1 枚 15MB まで。アプリは長い辺 2048px に縮める）→ `{"id","status":"queued"}`／400・413・503 `{"error"}` |
+| `GET /style/tryon/<id>` | `{"id","status":"queued\|running\|ok\|login\|limit\|timeout\|failed\|bad","say","images":["<id>-1.jpg"]}`。404 は知らない id。アプリは 5 秒おきに見て、10 分で諦める |
 | `GET /style/tryon/<id>/image/<n>` | JPEG（n は 1 から） |
 
 ## 組み立てと配信

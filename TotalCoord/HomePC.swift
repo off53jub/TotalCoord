@@ -48,12 +48,21 @@ final class HomePC {
 
     /// GET /hello（つながるか確かめる。数秒で諦める）
     func hello() async throws {
-        _ = try await send(try request("hello"), timeout: 8)
+        let data = try await send(try request("hello"), timeout: 8)
+        // K-TC に対応した家の PC は features に "style" を入れる
+        struct Hello: Decodable { let features: [String]? }
+        if let features = (try? JSONDecoder().decode(Hello.self, from: data))?.features, !features.contains("style") {
+            throw Failure.notFound
+        }
     }
 
     /// GET /style/wardrobe → 母艦の private/style/wardrobe.json そのまま
     func wardrobe() async throws -> Data {
-        try await send(try request("style/wardrobe"), timeout: 20)
+        do {
+            return try await send(try request("style/wardrobe"), timeout: 20)
+        } catch Failure.notFound {
+            throw Failure.server("服の帳簿がまだ家の PC にありません")
+        }
     }
 
     /// POST /style/tryon（multipart: kind・ask・photo を順に 1〜4 枚）→ {"id","status":"queued"}
@@ -69,7 +78,8 @@ final class HomePC {
             body.append(Data("\r\n".utf8))
         }
         field("kind", kind.rawValue)
-        let trimmed = ask.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 家の PC は 500 字まで受け付ける
+        let trimmed = String(ask.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
         if !trimmed.isEmpty { field("ask", trimmed) }
         for (i, photo) in photos.enumerated() {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo\(i + 1).jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
