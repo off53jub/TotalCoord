@@ -52,8 +52,10 @@ Apple の受け付け結果は ubuntu で待ち、内部テストのグループ
 ファイルから入れる（値を画面やチャットに出さない）:
 
 ```powershell
-Get-Content -Raw "<AuthKey_XXXX.p8 の場所>" | gh secret set ASC_KEY_P8 --repo off53jub/TotalCoord
+cmd /c "gh secret set ASC_KEY_P8 --repo off53jub/TotalCoord < ""<AuthKey_XXXX.p8 の場所>"""
 ```
+
+PowerShell 5.1 のパイプ（`Get-Content -Raw ... | gh secret set`）で入れると、文字が足されて鍵として読めなくなった（2026-11-28。CI の警告「ASC_KEY_P8 が鍵として読めません（201 文字）」）。ファイルからそのまま渡す。
 
 ## アイコン
 
