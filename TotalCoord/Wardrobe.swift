@@ -22,8 +22,24 @@ struct WardrobeItem: Decodable, Identifiable, Hashable {
     let note: String?
     /// yes＝ある・maybe＝たぶんある
     let sure: String?
+    /// 服の写真（K-TC2。無ければ nil）
+    let photo: ItemPhoto?
 
     var isMaybe: Bool { sure == "maybe" }
+    /// お店の写真で、本人がまだ「これで合っている」と確かめていない
+    var photoNeedsCheck: Bool { photo?.sure == "maybe" }
+}
+
+/// 帳簿の品の写真（K-TC2）。中身は GET /style/photo/<id>
+struct ItemPhoto: Decodable, Hashable {
+    /// 家の PC の写真のファイル名（変わったら取り直す）
+    let file: String?
+    /// shop＝お店の写真・own＝自分で撮った写真
+    let src: String?
+    /// maybe＝まだ確かめていない・yes＝合っている
+    let sure: String?
+    /// お店のページ
+    let page: String?
 }
 
 /// 帳簿の種類（並べる順）
@@ -95,6 +111,8 @@ final class WardrobeStore {
         loading = true
         defer { loading = false }
         do {
+            // 家の PC ができること（写真があるか）を新しくする。失敗しても帳簿は取りにいく
+            try? await pc.hello()
             let data = try await pc.wardrobe()
             let w = try JSONDecoder().decode(Wardrobe.self, from: data)
             wardrobe = w
@@ -110,6 +128,15 @@ final class WardrobeStore {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    func item(_ id: String) -> WardrobeItem? {
+        wardrobe?.items.first { $0.id == id }
+    }
+
+    /// 写真のある品（試着の「クローゼットから選ぶ」。もう無い物は除く）
+    var photoItems: [WardrobeItem] {
+        (wardrobe?.items ?? []).filter { $0.photo != nil && $0.cat != WardrobeCategory.gone.rawValue }
     }
 
     func items(in cat: WardrobeCategory) -> [WardrobeItem] {
@@ -130,6 +157,27 @@ struct WardrobeView: View {
 
     var body: some View {
         NavigationStack {
+            Group {
+                if pc.hasPhotos && store.wardrobe != nil {
+                    WardrobePhotoGrid()
+                } else {
+                    textList
+                }
+            }
+            .overlay {
+                if store.loading && store.wardrobe == nil { ProgressView("帳簿を受け取っています") }
+            }
+            .navigationTitle("クローゼット")
+            .navigationDestination(for: WardrobeItem.self) { ItemDetailView(itemID: $0.id, fallback: $0) }
+            .refreshable { await store.refresh(pc) }
+            .task {
+                if pc.isConfigured { await store.refresh(pc) }
+            }
+        }
+    }
+
+    /// 家の PC が写真に対応していないとき（今までの文字の一覧）
+    private var textList: some View {
             List {
                 if let error = store.error {
                     Section {
@@ -187,15 +235,6 @@ struct WardrobeView: View {
                     Section { Text("下に引いて、家の PC から帳簿を受け取ってください。") }
                 }
             }
-            .overlay {
-                if store.loading && store.wardrobe == nil { ProgressView("帳簿を受け取っています") }
-            }
-            .navigationTitle("クローゼット")
-            .refreshable { await store.refresh(pc) }
-            .task {
-                if pc.isConfigured { await store.refresh(pc) }
-            }
-        }
     }
 }
 

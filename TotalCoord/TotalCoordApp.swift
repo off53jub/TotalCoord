@@ -5,6 +5,7 @@ struct TotalCoordApp: App {
     @State private var pc = HomePC()
     @State private var wardrobe = WardrobeStore()
     @State private var tryOn = TryOnModel()
+    @State private var photos = PhotoStore()
 
     var body: some Scene {
         WindowGroup {
@@ -12,6 +13,7 @@ struct TotalCoordApp: App {
                 .environment(pc)
                 .environment(wardrobe)
                 .environment(tryOn)
+                .environment(photos)
         }
     }
 }

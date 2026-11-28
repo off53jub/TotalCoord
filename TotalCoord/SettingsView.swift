@@ -86,7 +86,7 @@ struct SettingsView: View {
         defer { checking = false }
         do {
             try await pc.hello()
-            result = "家の PC につながりました。"
+            result = pc.hasPhotos ? "家の PC につながりました（服の写真にも対応しています）。" : "家の PC につながりました。"
             resultOK = true
         } catch {
             result = error.localizedDescription

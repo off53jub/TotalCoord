@@ -243,6 +243,7 @@ struct TryOnView: View {
     @State private var selfItem: PhotosPickerItem?
     @State private var refItems: [PhotosPickerItem] = []
     @State private var camera: CameraTarget?
+    @State private var showCloset = false
 
     enum CameraTarget: String, Identifiable {
         case me, ref
@@ -294,6 +295,10 @@ struct TryOnView: View {
                         }
                         if CameraPicker.isAvailable {
                             Button { camera = .ref } label: { Label("カメラで撮る", systemImage: "camera") }
+                        }
+                        // 家の PC が服の写真（K-TC2）に対応しているときだけ
+                        if pc.hasPhotos {
+                            Button { showCloset = true } label: { Label("クローゼットから選ぶ", systemImage: "hanger") }
                         }
                     }
                 } header: {
@@ -360,6 +365,13 @@ struct TryOnView: View {
                     }
                 }
                 .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showCloset) {
+                ClosetPicker(limit: max(0, TryOnModel.maxRefs - model.refPhotos.count)) { images in
+                    for image in images where model.refPhotos.count < TryOnModel.maxRefs {
+                        model.refPhotos.append(image)
+                    }
+                }
             }
             .task { model.resumeIfNeeded(pc) }
         }

@@ -46,14 +46,20 @@ final class HomePC {
 
     // MARK: - 取り決め K-TC
 
-    /// GET /hello（つながるか確かめる。数秒で諦める）
+    /// 家の PC ができること（GET /hello の features）。"style"＝K-TC、"style-photo"＝服の写真（K-TC2）
+    private(set) var features = Set(UserDefaults.standard.stringArray(forKey: "homePCFeatures") ?? [])
+    /// 家の PC が服の写真（K-TC2）に対応している
+    var hasPhotos: Bool { features.contains("style-photo") }
+
+    /// GET /hello（つながるか確かめる。数秒で諦める）。features を覚える
     func hello() async throws {
         let data = try await send(try request("hello"), timeout: 8)
-        // K-TC に対応した家の PC は features に "style" を入れる
         struct Hello: Decodable { let features: [String]? }
-        if let features = (try? JSONDecoder().decode(Hello.self, from: data))?.features, !features.contains("style") {
-            throw Failure.notFound
-        }
+        guard let list = (try? JSONDecoder().decode(Hello.self, from: data))?.features else { return }
+        features = Set(list)
+        UserDefaults.standard.set(list, forKey: "homePCFeatures")
+        // K-TC に対応した家の PC は features に "style" を入れる
+        if !list.contains("style") { throw Failure.notFound }
     }
 
     /// GET /style/wardrobe → 母艦の private/style/wardrobe.json そのまま
@@ -71,23 +77,11 @@ final class HomePC {
         req.httpMethod = "POST"
         let boundary = "tc-\(UUID().uuidString)"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        var body = Data()
-        func field(_ name: String, _ value: String) {
-            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
-            body.append(Data(value.utf8))
-            body.append(Data("\r\n".utf8))
-        }
-        field("kind", kind.rawValue)
+        var fields = [("kind", kind.rawValue)]
         // 家の PC は 500 字まで受け付ける
         let trimmed = String(ask.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
-        if !trimmed.isEmpty { field("ask", trimmed) }
-        for (i, photo) in photos.enumerated() {
-            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo\(i + 1).jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
-            body.append(photo)
-            body.append(Data("\r\n".utf8))
-        }
-        body.append(Data("--\(boundary)--\r\n".utf8))
-        req.httpBody = body
+        if !trimmed.isEmpty { fields.append(("ask", trimmed)) }
+        req.httpBody = Self.multipart(boundary: boundary, fields: fields, photos: photos)
         let data = try await send(req, timeout: 90)
         struct Reply: Decodable { let id: String }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
@@ -110,7 +104,49 @@ final class HomePC {
         try await send(try request("style/tryon/\(id)/image/\(number)"), timeout: 60)
     }
 
+    // MARK: - 服の写真（K-TC2。features に "style-photo" があるときだけ使う）
+
+    /// GET /style/photo/<id> → JPEG
+    func photo(_ id: String) async throws -> Data {
+        try await send(try request("style/photo/\(id)"), timeout: 30)
+    }
+
+    /// POST /style/photo/<id>/judge {"ok":true|false}（お店の写真が合っているか）
+    func judgePhoto(_ id: String, ok: Bool) async throws {
+        var req = try request("style/photo/\(id)/judge")
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["ok": ok])
+        _ = try await send(req, timeout: 20)
+    }
+
+    /// POST /style/photo/<id>（multipart の photo 1 枚。撮って足す）
+    func addPhoto(_ id: String, jpeg: Data) async throws {
+        var req = try request("style/photo/\(id)")
+        req.httpMethod = "POST"
+        let boundary = "tc-\(UUID().uuidString)"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Self.multipart(boundary: boundary, fields: [], photos: [jpeg])
+        _ = try await send(req, timeout: 60)
+    }
+
     // MARK: - 中の仕組み
+
+    nonisolated static func multipart(boundary: String, fields: [(String, String)], photos: [Data]) -> Data {
+        var body = Data()
+        for (name, value) in fields {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+            body.append(Data(value.utf8))
+            body.append(Data("\r\n".utf8))
+        }
+        for (i, photo) in photos.enumerated() {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo\(i + 1).jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
+            body.append(photo)
+            body.append(Data("\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
+        return body
+    }
 
     nonisolated static func baseURL(_ address: String) -> URL? {
         var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
