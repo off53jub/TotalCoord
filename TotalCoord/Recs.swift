@@ -41,7 +41,9 @@ extension RecItem: Decodable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: K.self)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
-        image = try? c.decode(String.self, forKey: .image)
+        // 画像の無い商品は image が ""（tc-pc）
+        let file = (try? c.decode(String.self, forKey: .image)) ?? ""
+        image = file.isEmpty ? nil : file
         id = (try? c.decode(String.self, forKey: .id)) ?? image ?? name
         shop = try? c.decode(String.self, forKey: .shop)
         price = (try? c.decode(FlexText.self, forKey: .price))?.text
@@ -59,10 +61,12 @@ struct RecIdea: Identifiable, Hashable {
     /// 合わせる手持ち（帳簿の item の id）
     let pairsWith: [String]
     let items: [RecItem]
+    /// 値段のめやす（[下, 上]）
+    let priceRange: [Int]
 }
 
 extension RecIdea: Decodable {
-    enum K: String, CodingKey { case id, taste, title, why, pairs_with, items, products }
+    enum K: String, CodingKey { case id, taste, title, why, pairs_with, items, products, price }
     private struct IDOnly: Decodable { let id: String? }
 
     init(from decoder: Decoder) throws {
@@ -78,12 +82,26 @@ extension RecIdea: Decodable {
         } else {
             pairsWith = []
         }
-        items = (try? c.decode([RecItem].self, forKey: .items)) ?? (try? c.decode([RecItem].self, forKey: .products)) ?? []
+        items = (try? c.decode([RecItem].self, forKey: .products)) ?? (try? c.decode([RecItem].self, forKey: .items)) ?? []
+        if let ints = try? c.decode([Int].self, forKey: .price) {
+            priceRange = ints
+        } else if let nums = try? c.decode([Double].self, forKey: .price) {
+            priceRange = nums.map { Int($0.rounded()) }
+        } else {
+            priceRange = []
+        }
+    }
+
+    /// 「めやす 3,000〜8,000円」
+    var priceText: String? {
+        guard let low = priceRange.first else { return nil }
+        let high = priceRange.count > 1 ? priceRange[1] : low
+        return low == high ? "めやす \(low.formatted())円" : "めやす \(low.formatted())〜\(high.formatted())円"
     }
 }
 
 struct Recs {
-    /// ok・running（作っている）・none（まだ無い）・failed
+    /// ready・running（作っている。前の ideas は残る）・none（まだ無い）・failed
     var state: String?
     var say: String?
     var generatedAt: String?
@@ -157,7 +175,7 @@ final class RecsModel {
         }
     }
 
-    /// 作り直す（cool・cute・both）。作っているあいだは 15 秒おきに見る
+    /// 作り直す（cool・cute・both）。作るのに数十分かかるので、作っているあいだは 30 秒おきに見る（tc-pc）
     func refresh(_ pc: HomePC, taste: String) async {
         do {
             try await pc.refreshRecs(taste: taste)
@@ -176,11 +194,11 @@ final class RecsModel {
         let started = Date()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(30))
                 guard let self, !Task.isCancelled else { return }
                 await self.fetch(pc)
-                // 作り終わった・30 分たった（家の PC は作り続けているかもしれない。開き直すとまた見る）
-                if !self.isRunning || Date().timeIntervalSince(started) > 30 * 60 { return }
+                // 作り終わった・90 分たった（家の PC は作り続けているかもしれない。開き直すとまた見る）
+                if !self.isRunning || Date().timeIntervalSince(started) > 90 * 60 { return }
             }
         }
     }
@@ -298,7 +316,12 @@ struct RecsView: View {
                 if model.isRunning {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("おすすめを作っています（数分）").font(.subheadline)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("おすすめを作っています（数十分かかることがあります）").font(.subheadline)
+                            Text("前のおすすめは、そのまま見られます。ほかのアプリに移っても大丈夫です。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -345,6 +368,9 @@ struct IdeaCard: View {
             Text(idea.title).font(.title3.bold())
             if let why = idea.why, !why.isEmpty {
                 Text(why).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if let price = idea.priceText {
+                Text(price).font(.caption).foregroundStyle(.secondary)
             }
             let pairs = idea.pairsWith.compactMap { store.item($0) }
             if !pairs.isEmpty {
@@ -464,7 +490,7 @@ struct RecTryOnSheet: View {
                     Text("試着する商品")
                 }
 
-                let pairs = idea.pairsWith.compactMap { store.item($0) }
+                let pairs = photoPairs
                 if !pairs.isEmpty {
                     Section {
                         ForEach(pairs) { p in
@@ -481,7 +507,7 @@ struct RecTryOnSheet: View {
                     } header: {
                         Text("合わせる手持ち（2 つまで）")
                     } footer: {
-                        Text("外したい物は、押して印を外してください。")
+                        Text("外したい物は、押して印を外してください。写真のある手持ちだけ選べます。")
                     }
                 }
 
@@ -513,10 +539,15 @@ struct RecTryOnSheet: View {
                 }
             }
             .onAppear {
-                if chosen.isEmpty { chosen = Array(idea.pairsWith.filter { store.item($0) != nil }.prefix(2)) }
+                if chosen.isEmpty { chosen = Array(photoPairs.map(\.id).prefix(2)) }
             }
             .task { hasMe = await MeStatus.fetch(pc)?.has }
         }
+    }
+
+    /// 合わせる手持ちのうち、写真のある物（写真の無い手持ちは家の PC が 400 で断る）
+    private var photoPairs: [WardrobeItem] {
+        idea.pairsWith.compactMap { store.item($0) }.filter { $0.photo != nil }
     }
 
     private func toggle(_ id: String) {
@@ -534,8 +565,15 @@ struct MeStatus: Decodable {
     let updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case has
+        case exists, has
         case updatedAt = "updated_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // 家の PC は {"exists":true|false}（tc-pc）。has も読む
+        has = (try? c.decode(Bool.self, forKey: .exists)) ?? (try? c.decode(Bool.self, forKey: .has))
+        updatedAt = try? c.decode(String.self, forKey: .updatedAt)
     }
 
     @MainActor

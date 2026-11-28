@@ -17,7 +17,7 @@
 
 - 「おすすめ」タブ（いちばん左）。上で「かっこいい／かわいい」を切り替える（taste: cool／cute）。案ごとに題・わけ・合わせる手持ち（写真の小さいタイル）・商品のカード。
 - 商品のカード: 「試着する」（合わせる手持ちを先頭から 2 つまで・外せる → `POST /style/tryon` に `use_me=1`・`rec_image`・`wardrobe_id` → 試着タブの待ち画面へ）・「お店で見る」（Safari）・いい／いらない（`POST /style/recs/judge`）。
-- 右上の「作り直す」（かっこいい系・かわいい系・両方）→ `POST /style/recs/refresh`。作っているあいだは「おすすめを作っています（数分）」と出し、15 秒おきに見る。none・failed は say を出す。
+- 右上の「作り直す」（かっこいい系・かわいい系・両方）→ `POST /style/recs/refresh`。作っているあいだは「おすすめを作っています（数十分かかることがあります）」と出し、30 秒おきに見る（最長 90 分。前の案は見られる）。none・failed は say を出す。
 - 設定の「自分の写真」（`GET /style/me` で有無・`POST /style/me` で入れ替え）。試着の 1 枚目は「設定の自分の写真を使う」が初め。
 - `"style-recs"` が無い家の PC では「家の PC が対応していません」。
 
@@ -50,12 +50,12 @@
 | `GET /style/photo/<id>` | 品の写真（JPEG。K-TC2） |
 | `POST /style/photo/<id>/judge` | `{"ok":true\|false}`（お店の写真が合っているか。K-TC2） |
 | `POST /style/photo/<id>` | multipart の `photo` 1 枚（撮って足す。K-TC2） |
-| `GET /style/recs` | `{"state":"ok\|running\|none\|failed","say","generated_at","ideas":[{"id","taste":"cool\|cute","title","why","pairs_with":[item id…],"items":[{"id","name","shop","price","fit_note","image","page"}]}]}`（K-TC3。アプリは読めない所を飛ばして読む） |
+| `GET /style/recs` | `{"generated_at","state":"ready\|running\|failed\|none","say","running_since","ideas":[{"id","taste":"cool\|cute","title","why","pairs_with":[item id…],"search","price":[下,上],"products":[{"id","name","shop","price","page","image":"<file>" か "","fit_note"}]}]}`。無いときは `{"state":"none"}`（K-TC3。アプリは読めない所を飛ばして読む） |
 | `GET /style/recs/image/<file>` | 商品の写真（JPEG。K-TC3） |
-| `POST /style/recs/judge` | `{"idea_id","item_id","ok":true\|false}`（K-TC3） |
+| `POST /style/recs/judge` | `{"idea_id","product_id","ok":true\|false}`（K-TC3） |
 | `POST /style/recs/refresh` | `{"taste":"cool\|cute\|both"}`（K-TC3） |
-| `GET /style/me`・`POST /style/me` | `{"has","updated_at"}`・multipart の `photo` 1 枚（自分の写真。K-TC3） |
-| `POST /style/tryon` の足し | `use_me=1`（1 枚目に自分の写真。photo は 2 枚目からだけ）・`rec_image=<file>`・`wardrobe_id`（0〜2 個。K-TC3） |
+| `GET /style/me`・`POST /style/me` | `{"exists":true\|false}`（写真そのものは返さない）・multipart の `photo` 1 枚（自分の写真。K-TC3） |
+| `POST /style/tryon` の足し | `use_me=1`・`rec_image=<file>`・`wardrobe_id`（繰り返し可）。並びは 自分 → photo → 商品 → 手持ち で合わせて 1〜4 枚。写真の無い手持ちは 400（アプリは写真のある手持ちだけ選ばせる。K-TC3） |
 
 ## 組み立てと配信
 

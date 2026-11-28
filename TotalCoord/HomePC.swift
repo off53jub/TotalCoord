@@ -150,9 +150,9 @@ final class HomePC {
         try await send(try request("style/recs/image/\(file)"), timeout: 30)
     }
 
-    /// POST /style/recs/judge {"idea_id","item_id","ok"}（いい＝true・いらない＝false）
+    /// POST /style/recs/judge {"idea_id","product_id","ok"}（いい＝true・いらない＝false）
     func judgeRec(ideaID: String, itemID: String, ok: Bool) async throws {
-        _ = try await postJSON("style/recs/judge", ["idea_id": ideaID, "item_id": itemID, "ok": ok])
+        _ = try await postJSON("style/recs/judge", ["idea_id": ideaID, "product_id": itemID, "ok": ok])
     }
 
     /// POST /style/recs/refresh {"taste":"cool|cute|both"}（作り直す）
@@ -160,7 +160,7 @@ final class HomePC {
         _ = try await postJSON("style/recs/refresh", ["taste": taste])
     }
 
-    /// GET /style/me → {"has","updated_at"}（自分の写真があるか）
+    /// GET /style/me → {"exists":true|false}（自分の写真があるか。写真そのものは返さない）
     func me() async throws -> Data {
         try await send(try request("style/me"), timeout: 15)
     }
