@@ -345,7 +345,11 @@ struct ItemDetailView: View {
         defer { busy = false }
         do {
             try await pc.judgePhoto(itemID, ok: ok)
-            message = ok ? "「合っている」を家の PC に伝えました。" : "「違う」を家の PC に伝えました。"
+            message = ok ? "「合っている」を家の PC に伝えました。" : "「違う」を家の PC に伝えました。写真は外れます。"
+            await store.refresh(pc)
+        } catch HomePC.Failure.notFound {
+            // 家の PC では、写真が無い（もう外れた）・帳簿に無い品は 404
+            message = "この品の写真は、もう家の PC にありません。帳簿を新しくします。"
             await store.refresh(pc)
         } catch {
             message = error.localizedDescription
@@ -359,6 +363,9 @@ struct ItemDetailView: View {
         do {
             try await pc.addPhoto(itemID, jpeg: jpeg)
             message = "写真を家の PC に送りました。"
+            await store.refresh(pc)
+        } catch HomePC.Failure.notFound {
+            message = "この品は家の PC の帳簿に見つかりませんでした。帳簿を新しくします。"
             await store.refresh(pc)
         } catch {
             message = error.localizedDescription
