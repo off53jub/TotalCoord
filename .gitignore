@@ -1,0 +1,11 @@
+# XcodeGen が作る（CI で毎回作り直す）
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+build/
+.DS_Store
+# 鍵・写真は入れない
+*.p8
+*.p12
+*.mobileprovision
+private/

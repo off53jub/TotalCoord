@@ -1,0 +1,261 @@
+name: TestFlight
+
+# main に入るたびに、macOS で組み立てて署名し、TestFlight に送る（手本は Applewatch の .github/workflows/testflight.yml）。
+# リポジトリは非公開なので、macOS の実行時間は無料枠（GitHub Free は月 2,000 分・macOS は 10 倍で数える）を使う。
+# 節約のため: PR では動かさない・文書だけの変更では動かさない・Apple の受け付け待ち（最大 35 分）は ubuntu で待つ。
+# 毎回、署名なしの IPA を成果物（Artifacts）に残す。
+# App Store Connect の Secrets（APPLE_TEAM_ID・ASC_KEY_ID・ASC_ISSUER_ID・ASC_KEY_P8）が揃っているときだけ、TestFlight に上げる。
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    outputs:
+      has_asc: ${{ env.HAS_ASC }}
+      uploaded: ${{ steps.upload.outcome == 'success' }}
+      unusable_reason: ${{ steps.state.outputs.unusable_reason }}
+    env:
+      HAS_ASC: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode を選ぶ
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: App Store Connect の Secrets が無い
+        if: env.HAS_ASC != 'true'
+        run: echo "::warning::APPLE_TEAM_ID・ASC_KEY_ID・ASC_ISSUER_ID・ASC_KEY_P8 のどれかが Secrets にありません。署名なしの IPA だけ作ります（README の「最初の準備」）"
+
+      - name: プロジェクトを生成
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: App Store Connect の API キーを置く
+        if: env.HAS_ASC == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          # 貼り付けで改行が消えた・先頭と末尾の行が無い・空白が混じった、でも読めるように、鍵の形に整えて置く
+          body=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed -e 's/-----BEGIN PRIVATE KEY-----//' -e 's/-----END PRIVATE KEY-----//' | tr -d ' \n\t')
+          {
+            echo "-----BEGIN PRIVATE KEY-----"
+            printf '%s' "$body" | fold -w 64
+            echo
+            echo "-----END PRIVATE KEY-----"
+          } > "$RUNNER_TEMP/asc/key.p8"
+          if openssl pkey -in "$RUNNER_TEMP/asc/key.p8" -noout 2>/dev/null; then
+            echo "API キーは鍵として読めました（${#body} 文字）"
+          else
+            echo "::warning::ASC_KEY_P8 が鍵として読めません（${#body} 文字）。.p8 ファイルの中身を、BEGIN と END の行も含めてそのまま入れてください。今回は TestFlight に送りません"
+            echo "ASC_UNUSABLE=true" >> "$GITHUB_ENV"
+            echo "ASC_UNUSABLE_REASON=key-unreadable" >> "$GITHUB_ENV"
+          fi
+
+      # CI はビルドのたびに開発用の証明書を 1 枚作る。たまると上限（10 枚）で署名できなくなるので、
+      # API で作られた開発用のもののうち、2 時間より前に作られたものを片づける（LifeLog の CI と同じ決まり）
+      - name: 使い終わった開発用の証明書を片づける
+        if: env.HAS_ASC == 'true' && env.ASC_UNUSABLE != 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ascpy"
+          "$RUNNER_TEMP/ascpy/bin/pip" install --quiet pyjwt cryptography requests
+          ASC_KEY_PATH="$RUNNER_TEMP/asc/key.p8" "$RUNNER_TEMP/ascpy/bin/python" .github/scripts/asc.py cleanup-certs || \
+            echo "::warning::証明書を片づけられませんでした（署名に失敗するかもしれません）"
+
+      - name: アーカイブ
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set +e
+          archive() {
+            rm -rf "$RUNNER_TEMP/TotalCoord.xcarchive"
+            xcodebuild archive \
+              -project TotalCoord.xcodeproj -scheme TotalCoord \
+              -destination 'generic/platform=iOS' \
+              -archivePath "$RUNNER_TEMP/TotalCoord.xcarchive" \
+              DEVELOPMENT_TEAM="$TEAM_ID" \
+              CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+              "$@" 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+            return ${PIPESTATUS[0]}
+          }
+          : > "$RUNNER_TEMP/build.log"
+          if [ "$HAS_ASC" = "true" ] && [ "$ASC_UNUSABLE" != "true" ]; then
+            sign=(-allowProvisioningUpdates
+                  -authenticationKeyPath "$RUNNER_TEMP/asc/key.p8"
+                  -authenticationKeyID "${{ secrets.ASC_KEY_ID }}"
+                  -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}"
+                  CODE_SIGN_STYLE=Automatic)
+            archive "${sign[@]}"
+            status=$?
+            # 署名のプロファイルを作った直後は、ビルドに間に合わないことがある（初回など）。1 回だけやり直す
+            if [ "$status" -ne 0 ] && grep -qiE "provisioning profiles|network connection was lost|connection (was )?lost|internet connection appears to be offline|timed out" "$RUNNER_TEMP/build.log"; then
+              echo "::notice::署名のプロファイルが間に合わなかった・Apple との通信が切れたので、もう一度アーカイブします"
+              archive "${sign[@]}"
+              status=$?
+            fi
+            if [ "$status" -ne 0 ]; then
+              grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u | head -20 | while IFS= read -r line; do echo "::warning::${line}"; done
+              echo "::warning::署名つきで作れなかったので、署名なしで作ります（今回は TestFlight に送りません）"
+              echo "ASC_UNUSABLE=true" >> "$GITHUB_ENV"
+              echo "ASC_UNUSABLE_REASON=signing-failed" >> "$GITHUB_ENV"
+              : > "$RUNNER_TEMP/build.log"
+              archive CODE_SIGNING_ALLOWED=NO
+              status=$?
+            fi
+          else
+            archive CODE_SIGNING_ALLOWED=NO
+            status=$?
+          fi
+          if [ "$status" -ne 0 ]; then
+            grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
+          exit $status
+
+      - name: 署名なしの IPA を作る
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/TotalCoord.xcarchive/Products/Applications/TotalCoord.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry TotalCoord-unsigned.ipa Payload)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TotalCoord-unsigned-ipa
+          path: ${{ runner.temp }}/ipa/TotalCoord-unsigned.ipa
+          retention-days: 30
+
+      - name: 署名して TestFlight にアップロード
+        id: upload
+        if: env.HAS_ASC == 'true' && env.ASC_UNUSABLE != 'true'
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          sed "s/TEAM_ID_PLACEHOLDER/$TEAM_ID/" ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/TotalCoord.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/key.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      # この CI で作った開発用の証明書を片づける（キーチェーンを見るので Mac で）
+      - name: この CI で作った証明書を片づける
+        if: always() && env.HAS_ASC == 'true'
+        continue-on-error: true
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          [ -x "$RUNNER_TEMP/ascpy/bin/python" ] || exit 0
+          [ -f "$RUNNER_TEMP/asc/key.p8" ] || exit 0
+          ASC_KEY_PATH="$RUNNER_TEMP/asc/key.p8" "$RUNNER_TEMP/ascpy/bin/python" .github/scripts/asc.py revoke-own-cert
+
+      - name: 次の手順に様子を渡す
+        id: state
+        if: always()
+        run: echo "unusable_reason=${ASC_UNUSABLE_REASON:-}" >> "$GITHUB_OUTPUT"
+
+  # Apple の受け付け結果を待つ（最大 35 分）・内部テストのグループに渡す・届いたかを 1 行で出す。Mac の時間を使わないよう ubuntu で
+  deliver:
+    needs: build
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: API キーを置く
+        if: needs.build.outputs.uploaded == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          body=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed -e 's/-----BEGIN PRIVATE KEY-----//' -e 's/-----END PRIVATE KEY-----//' | tr -d ' \n\t')
+          { echo "-----BEGIN PRIVATE KEY-----"; printf '%s' "$body" | fold -w 64; echo; echo "-----END PRIVATE KEY-----"; } > "$RUNNER_TEMP/asc/key.p8"
+          python3 -m venv "$RUNNER_TEMP/ascpy"
+          "$RUNNER_TEMP/ascpy/bin/pip" install --quiet pyjwt cryptography requests
+
+      - name: この版で変わったことの文を作る
+        if: needs.build.outputs.uploaded == 'true'
+        continue-on-error: true
+        run: |
+          git log -1 --format='%s' > "$RUNNER_TEMP/whatsnew.txt"
+          echo "ASC_WHATS_NEW_FILE=$RUNNER_TEMP/whatsnew.txt" >> "$GITHUB_ENV"
+
+      # 送れても、Apple の受け付けの検査で弾かれることがある。結果が出るまで待ち、弾かれたら理由を出して失敗にする。
+      # main のときだけ、内部テストのグループにビルドを渡す
+      - name: Apple の受け付け結果を待つ
+        id: wait
+        if: needs.build.outputs.uploaded == 'true'
+        timeout-minutes: 40
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_RESULT_FILE: ${{ runner.temp }}/asc-result.txt
+        run: ASC_KEY_PATH="$RUNNER_TEMP/asc/key.p8" "$RUNNER_TEMP/ascpy/bin/python" .github/scripts/asc.py wait-upload "${{ github.run_number }}"
+
+      # TestFlight に届いたか・届いていないかを、必ず 1 行で出す（LifeLog と同じ形）:
+      #   TESTFLIGHT_RESULT: delivered build=N group=yes|no|failed
+      #   TESTFLIGHT_RESULT: not-delivered build=N reason=no-secrets|key-unreadable|signing-failed|rejected|unconfirmed|build-failed
+      - name: TestFlight に届いたかをまとめる
+        if: always() && !cancelled()
+        env:
+          BUILD: ${{ github.run_number }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          HAS_ASC: ${{ needs.build.outputs.has_asc }}
+          UPLOADED: ${{ needs.build.outputs.uploaded }}
+          UNUSABLE: ${{ needs.build.outputs.unusable_reason }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          WAIT_OUTCOME: ${{ steps.wait.outcome }}
+        run: |
+          res=$(cat "$RUNNER_TEMP/asc-result.txt" 2>/dev/null || true)
+          reason=""
+          if [ "$HAS_ASC" != "true" ]; then reason="no-secrets"
+          elif [ -n "$UNUSABLE" ]; then reason="$UNUSABLE"
+          elif [ "$BUILD_RESULT" != "success" ] || [ "$UPLOADED" != "true" ]; then reason="build-failed"
+          elif [ "$WAIT_OUTCOME" = "failure" ] || [ "$res" = "rejected" ]; then reason="rejected"
+          elif [ "${res%% *}" = "delivered" ]; then reason=""
+          else reason="unconfirmed"; fi
+          if [ -z "$reason" ]; then
+            line="TESTFLIGHT_RESULT: delivered build=$BUILD ${res#delivered }"
+            echo "::notice::$line"
+            msg="TestFlight に届きました。ビルド $BUILD を渡しました"
+            case "$res" in
+              *group=yes*) msg="$msg（内部テストのグループにも渡しました）";;
+              *group=no*) msg="$msg（main ではないので、テスターには渡していません）";;
+              *group=failed*) msg="$msg（グループに渡せませんでした。TestFlight で手で渡してください）";;
+            esac
+          else
+            line="TESTFLIGHT_RESULT: not-delivered build=$BUILD reason=$reason"
+            echo "::warning::$line（TestFlight には届いていません）"
+            msg="TestFlight に届いていません（理由: $reason）"
+          fi
+          echo "$line"
+          { echo "### TestFlight"; echo; echo "$msg"; echo; echo "\`$line\`"; } >> "$GITHUB_STEP_SUMMARY"
+          on_main=false
+          if [ "$REF" = "refs/heads/main" ]; then on_main=true; fi
+          if [ -n "$reason" ] && [ "$on_main" = "true" ] && [ "$HAS_ASC" = "true" ] && [ "$reason" != "build-failed" ] && [ "$reason" != "unconfirmed" ]; then
+            echo "::error::main への実行なのに、TestFlight に届きませんでした（理由: $reason）"
+            exit 1
+          fi

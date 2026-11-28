@@ -1,0 +1,184 @@
+import Foundation
+import Observation
+import Security
+
+/// 家の PC（LifeLog PC）とのやり取り。取り決めは K-TC（README の「家の PC との約束」）。
+///
+/// つなぎ方は LifeLog アプリ（Applewatch リポジトリの LifeLog/HomePC.swift）と同じ:
+/// - 宛先は家の Wi-Fi の中の住所（192.168.…）か Tailscale の住所（〜.ts.net・100.…）。ポートを書かなければ 47615 を補う。http で送る。
+/// - 鍵はオーナーの Bearer の鍵（LifeLog の設定の「合言葉」と同じもの）。iPhone のキーチェーンにだけ置く（この端末だけ・最初のロック解除のあと）。
+/// 写真は送るボタンを押したときだけ送る。写真・鍵は記録（ログ）に出さない。
+@MainActor
+@Observable
+final class HomePC {
+    static let port = 47615
+
+    var address = UserDefaults.standard.string(forKey: "homePCAddress") ?? "" {
+        didSet { UserDefaults.standard.set(address, forKey: "homePCAddress") }
+    }
+    /// モバイル通信でも送る（外にいるとき。初めはオン）
+    var useCellular = UserDefaults.standard.object(forKey: "homePCCellular") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(useCellular, forKey: "homePCCellular") }
+    }
+    private(set) var hasKey = KeyStore.read() != nil
+
+    var isConfigured: Bool { !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasKey }
+
+    func setKey(_ key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { KeyStore.delete() } else { KeyStore.save(trimmed) }
+        hasKey = KeyStore.read() != nil
+    }
+
+    enum Failure: LocalizedError {
+        case notConfigured, badAddress, unauthorized, notFound, unreachable, server(String)
+        var errorDescription: String? {
+            switch self {
+            case .notConfigured: "家の PC のアドレスと鍵が入っていません。「設定」で入れてください。"
+            case .badAddress: "アドレスの書き方が違います（例: my-pc.tail1234.ts.net）。"
+            case .unauthorized: "鍵が違います。LifeLog アプリの設定に入れた「合言葉」と同じものを入れてください。"
+            case .notFound: "家の PC がまだこの機能に対応していないようです（LifeLog PC を新しくしてください）。"
+            case .unreachable: "家の PC につながりません。PC が起きているか、Tailscale がつながっているかを見てください。"
+            case .server(let reason): "家の PC で受け付けられませんでした（\(reason)）。"
+            }
+        }
+    }
+
+    // MARK: - 取り決め K-TC
+
+    /// GET /hello（つながるか確かめる。数秒で諦める）
+    func hello() async throws {
+        _ = try await send(try request("hello"), timeout: 8)
+    }
+
+    /// GET /style/wardrobe → 母艦の private/style/wardrobe.json そのまま
+    func wardrobe() async throws -> Data {
+        try await send(try request("style/wardrobe"), timeout: 20)
+    }
+
+    /// POST /style/tryon（multipart: kind・ask・photo を順に 1〜4 枚）→ {"id","status":"queued"}
+    func startTryOn(kind: TryOnKind, ask: String, photos: [Data]) async throws -> String {
+        var req = try request("style/tryon")
+        req.httpMethod = "POST"
+        let boundary = "tc-\(UUID().uuidString)"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+            body.append(Data(value.utf8))
+            body.append(Data("\r\n".utf8))
+        }
+        field("kind", kind.rawValue)
+        let trimmed = ask.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { field("ask", trimmed) }
+        for (i, photo) in photos.enumerated() {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo\(i + 1).jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
+            body.append(photo)
+            body.append(Data("\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
+        req.httpBody = body
+        let data = try await send(req, timeout: 90)
+        struct Reply: Decodable { let id: String }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
+            throw Failure.server("返事が読めませんでした")
+        }
+        return reply.id
+    }
+
+    /// GET /style/tryon/<id>
+    func tryOnStatus(_ id: String) async throws -> TryOnStatus {
+        let data = try await send(try request("style/tryon/\(id)"), timeout: 15)
+        guard let status = try? JSONDecoder().decode(TryOnStatus.self, from: data) else {
+            throw Failure.server("返事が読めませんでした")
+        }
+        return status
+    }
+
+    /// GET /style/tryon/<id>/image/<n>（n は 1 から）→ JPEG
+    func tryOnImage(_ id: String, number: Int) async throws -> Data {
+        try await send(try request("style/tryon/\(id)/image/\(number)"), timeout: 60)
+    }
+
+    // MARK: - 中の仕組み
+
+    nonisolated static func baseURL(_ address: String) -> URL? {
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["http://", "https://"] where text.lowercased().hasPrefix(prefix) { text.removeFirst(prefix.count) }
+        while text.hasSuffix("/") { text.removeLast() }
+        guard !text.isEmpty, !text.contains(" ") else { return nil }
+        if !text.contains(":") { text += ":\(port)" }
+        return URL(string: "http://" + text)
+    }
+
+    private func request(_ path: String) throws -> URLRequest {
+        guard let key = KeyStore.read(), !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure.notConfigured
+        }
+        guard let base = Self.baseURL(address) else { throw Failure.badAddress }
+        var req = URLRequest(url: base.appendingPathComponent(path))
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
+    private func send(_ req: URLRequest, timeout: TimeInterval) async throws -> Data {
+        let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = useCellular
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout * 2
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw Failure.unreachable
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        switch status {
+        case 200...299: return data
+        case 401, 403: throw Failure.unauthorized
+        case 404: throw Failure.notFound
+        default:
+            let reason = (try? JSONDecoder().decode([String: String].self, from: data))?["error"] ?? "HTTP \(status)"
+            throw Failure.server(reason)
+        }
+    }
+}
+
+/// 家の PC の鍵（キーチェーン。この端末だけ）
+private enum KeyStore {
+    private static var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.off53jub.totalcoord",
+            kSecAttrAccount as String: "home-pc-key",
+        ]
+    }
+
+    static func read() -> String? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ value: String) {
+        delete()
+        var q = query
+        q[kSecValueData as String] = Data(value.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func delete() {
+        SecItemDelete(query as CFDictionary)
+    }
+}

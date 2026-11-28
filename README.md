@@ -1,0 +1,60 @@
+# トータルコーデ
+
+手持ちの服・髪・メイク・カラコン・アクセのトータルコーディネートを支える iPhone アプリ（iOS 17 以上）。
+案の正本は母艦の `docs/system-proposal-2026-11-13.md` の「追記 29」。
+
+アプリは「送る・撮る・見る・押す」だけ。考える・絵を作るのは家の PC（LifeLog PC。`off53jub/Applewatch` の `pc/`）。
+試着の絵は、家の PC の Claude Code が Chrome で Gemini の画面を動かして作る（1 枚 約 2 分）。
+
+## 最初の版（0.1）の画面
+
+- **クローゼット**: 家の PC の服の帳簿（`GET /style/wardrobe`）を種類ごとに一覧。「たぶん」の印は「たぶんある」。「もう無い」は畳んで下に。前に受け取った帳簿は、つながらないときも見られる。
+- **試着**: 1 枚目＝自分の写真、2 枚目から＝服や理想の写真（3 枚まで。カメラかライブラリ）→ 種類（服を着た全身／髪だけ／メイクだけ）→ 送る → 待つ（2〜3 分。進みを出す）→ できた絵を見る・写真に保存・共有。
+  失敗は家の PC の status に合わせて出す: login＝「家の PC の Claude のログインが切れています」・limit＝「今日はもう作れません」・failed／timeout＝「今は作れませんでした」。
+- **設定**: 家の PC のアドレスと鍵。LifeLog アプリと同じやり方（下）。
+
+## 家の PC へのつなぎ方（LifeLog と同じ）
+
+- アドレス: LifeLog の設定の「家の PC」の宛先と同じ（Tailscale の `〜.ts.net` か `100.…`、家の中なら `192.168.…`）。ポートを書かなければ 47615。http で送る（Tailscale は通り道が暗号化されている。ATS は `ts.net` とローカルの番号だけ http を許す）。
+- 鍵: LifeLog の「合言葉」（オーナーの Bearer の鍵）と同じもの。iPhone のキーチェーンにだけしまう（この端末だけ）。
+- 写真は送るボタンを押したときだけ送る。写真・鍵はログにもリポジトリにも入れない。
+
+## 家の PC との約束（K-TC）
+
+どれもオーナーの Bearer の鍵。
+
+| 口 | 中身 |
+|---|---|
+| `GET /hello` | つながるかの確かめ（LifeLog と同じ） |
+| `GET /style/wardrobe` | 母艦の `private/style/wardrobe.json` そのまま（`{"version","generated_at","counts","empty","items":[{"id","cat","name","color","size","note","sure"}]}`） |
+| `POST /style/tryon` | multipart: `kind`＝outfit\|hair\|makeup、`ask`＝任意の文（空なら送らない）、`photo` を順に 1〜4 枚（JPEG・長い辺 2048px まで）→ `{"id","status":"queued"}` |
+| `GET /style/tryon/<id>` | `{"id","status":"queued\|running\|ok\|login\|limit\|timeout\|failed\|bad","say","images":["<id>-1.jpg"]}`。アプリは 5 秒おきに見て、10 分で諦める |
+| `GET /style/tryon/<id>/image/<n>` | JPEG（n は 1 から） |
+
+## 組み立てと配信
+
+`main` に push するか、Actions の「TestFlight」を手で動かす。GitHub Actions の macOS で XcodeGen → アーカイブ → 署名 → TestFlight。
+Apple の受け付け結果は ubuntu で待ち、内部テストのグループに渡す。結果は実行のまとめに `TESTFLIGHT_RESULT: …` の 1 行で出る。
+リポジトリは非公開なので、macOS の実行時間は GitHub の無料枠（月 2,000 分・macOS は 10 倍で数える）を使う。PR・文書だけの変更では動かさない。
+
+### 最初の準備（一度だけ）
+
+1. App Store Connect: バンドル ID `com.off53jub.totalcoord`・アプリ「トータルコーデ」・内部テストのグループ。
+2. GitHub の Secrets（Settings → Secrets and variables → Actions）。値は LifeLog（Applewatch）と同じチームのもの:
+
+| 名前 | 中身 |
+|---|---|
+| `APPLE_TEAM_ID` | チーム ID |
+| `ASC_KEY_ID` | App Store Connect の API キー ID |
+| `ASC_ISSUER_ID` | Issuer ID |
+| `ASC_KEY_P8` | `.p8` ファイルの中身そのまま |
+
+ファイルから入れる（値を画面やチャットに出さない）:
+
+```powershell
+Get-Content -Raw "<AuthKey_XXXX.p8 の場所>" | gh secret set ASC_KEY_P8 --repo off53jub/TotalCoord
+```
+
+## アイコン
+
+`python .github/scripts/make_icon.py`（Pillow が要る）。
