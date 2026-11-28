@@ -68,18 +68,50 @@ final class TryOnModel {
         }
     }
 
-    func canSend(_ pc: HomePC) -> Bool { selfPhoto != nil && pc.isConfigured && !isBusy }
+    /// 1 枚目に、家の PC にしまってある自分の写真（設定の「自分の写真」）を使う（K-TC3。初めはオン）
+    var useMe = UserDefaults.standard.object(forKey: "tryOnUseMe") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(useMe, forKey: "tryOnUseMe") }
+    }
+
+    /// 家の PC が自分の写真に対応していて、使う設定のとき
+    func usesMe(_ pc: HomePC) -> Bool { useMe && pc.hasRecs }
+
+    func canSend(_ pc: HomePC) -> Bool {
+        (usesMe(pc) || selfPhoto != nil) && pc.isConfigured && !isBusy
+    }
 
     func send(_ pc: HomePC) {
-        guard let me = selfPhoto, !isBusy else { return }
-        let photos = ([me] + refPhotos).prefix(4).compactMap { $0.jpegForUpload() }
+        guard !isBusy else { return }
+        let useMe = usesMe(pc)
+        let firsts: [UIImage]
+        if useMe {
+            // 1 枚目は家の PC の自分の写真。送るのは 2 枚目からの写真だけ
+            firsts = Array(refPhotos.prefix(Self.maxRefs))
+        } else {
+            guard let me = selfPhoto else { return }
+            firsts = Array(([me] + refPhotos).prefix(4))
+        }
+        let photos = firsts.compactMap { $0.jpegForUpload() }
         let kind = self.kind
         let ask = self.ask
+        start(pc) { try await pc.startTryOn(kind: kind, ask: ask, photos: photos, useMe: useMe) }
+    }
+
+    /// おすすめの商品を試着する（K-TC3）: 自分の写真＋商品の写真＋合わせる手持ち（0〜2 つ）
+    func sendFromRec(_ pc: HomePC, recImage: String, wardrobeIDs: [String]) {
+        guard !isBusy else { return }
+        kind = .outfit
+        start(pc) {
+            try await pc.startTryOn(kind: .outfit, ask: "", photos: [], useMe: true, recImage: recImage, wardrobeIDs: wardrobeIDs)
+        }
+    }
+
+    private func start(_ pc: HomePC, _ make: @escaping () async throws -> String) {
         task?.cancel()
         phase = .sending
         task = Task {
             do {
-                let id = try await pc.startTryOn(kind: kind, ask: ask, photos: photos)
+                let id = try await make()
                 let since = Date()
                 UserDefaults.standard.set(id, forKey: Self.pendingIDKey)
                 UserDefaults.standard.set(since, forKey: Self.pendingSinceKey)
@@ -261,22 +293,30 @@ struct TryOnView: View {
                     }
                 }
                 Section {
-                    if let me = model.selfPhoto {
-                        HStack {
-                            Thumb(image: me) { model.selfPhoto = nil }
-                            Spacer()
+                    // 家の PC が自分の写真（K-TC3）に対応していれば、それを使うのが初め
+                    if pc.hasRecs {
+                        Toggle("「設定」の自分の写真を使う", isOn: $model.useMe)
+                    }
+                    if !model.usesMe(pc) {
+                        if let me = model.selfPhoto {
+                            HStack {
+                                Thumb(image: me) { model.selfPhoto = nil }
+                                Spacer()
+                            }
                         }
-                    }
-                    PhotosPicker(selection: $selfItem, matching: .images) {
-                        Label("ライブラリから選ぶ", systemImage: "photo.on.rectangle")
-                    }
-                    if CameraPicker.isAvailable {
-                        Button { camera = .me } label: { Label("カメラで撮る", systemImage: "camera") }
+                        PhotosPicker(selection: $selfItem, matching: .images) {
+                            Label("ライブラリから選ぶ", systemImage: "photo.on.rectangle")
+                        }
+                        if CameraPicker.isAvailable {
+                            Button { camera = .me } label: { Label("カメラで撮る", systemImage: "camera") }
+                        }
                     }
                 } header: {
                     Text("1 枚目: 自分の写真")
                 } footer: {
-                    Text("顔と髪が見える写真にしてください。")
+                    Text(model.usesMe(pc)
+                         ? "家の PC にしまってある自分の写真を使います（入れ替えは「設定」から）。"
+                         : "顔と髪が見える写真にしてください。")
                 }
 
                 Section {

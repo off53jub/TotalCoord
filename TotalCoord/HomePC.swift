@@ -50,6 +50,8 @@ final class HomePC {
     private(set) var features = Set(UserDefaults.standard.stringArray(forKey: "homePCFeatures") ?? [])
     /// 家の PC が服の写真（K-TC2）に対応している
     var hasPhotos: Bool { features.contains("style-photo") }
+    /// 家の PC がおすすめ・自分の写真（K-TC3）に対応している
+    var hasRecs: Bool { features.contains("style-recs") }
 
     /// GET /hello（つながるか確かめる。数秒で諦める）。features を覚える
     func hello() async throws {
@@ -72,7 +74,10 @@ final class HomePC {
     }
 
     /// POST /style/tryon（multipart: kind・ask・photo を順に 1〜4 枚）→ {"id","status":"queued"}
-    func startTryOn(kind: TryOnKind, ask: String, photos: [Data]) async throws -> String {
+    /// useMe: 1 枚目に家の PC の自分の写真を使う（use_me=1。photo は 2 枚目からのものだけ）。
+    /// recImage・wardrobeIDs: おすすめの商品の写真（rec_image）と、合わせる手持ち（wardrobe_id。K-TC3）
+    func startTryOn(kind: TryOnKind, ask: String, photos: [Data], useMe: Bool = false,
+                    recImage: String? = nil, wardrobeIDs: [String] = []) async throws -> String {
         var req = try request("style/tryon")
         req.httpMethod = "POST"
         let boundary = "tc-\(UUID().uuidString)"
@@ -81,6 +86,9 @@ final class HomePC {
         // 家の PC は 500 字まで受け付ける
         let trimmed = String(ask.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
         if !trimmed.isEmpty { fields.append(("ask", trimmed)) }
+        if useMe { fields.append(("use_me", "1")) }
+        if let recImage { fields.append(("rec_image", recImage)) }
+        for id in wardrobeIDs.prefix(2) { fields.append(("wardrobe_id", id)) }
         req.httpBody = Self.multipart(boundary: boundary, fields: fields, photos: photos)
         let data = try await send(req, timeout: 90)
         struct Reply: Decodable { let id: String }
@@ -128,6 +136,51 @@ final class HomePC {
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.httpBody = Self.multipart(boundary: boundary, fields: [], photos: [jpeg])
         _ = try await send(req, timeout: 60)
+    }
+
+    // MARK: - おすすめ・自分の写真（K-TC3。features に "style-recs" があるときだけ使う）
+
+    /// GET /style/recs → {"state","say","generated_at","ideas":[…]}
+    func recs() async throws -> Data {
+        try await send(try request("style/recs"), timeout: 20)
+    }
+
+    /// GET /style/recs/image/<file> → JPEG
+    func recImage(_ file: String) async throws -> Data {
+        try await send(try request("style/recs/image/\(file)"), timeout: 30)
+    }
+
+    /// POST /style/recs/judge {"idea_id","item_id","ok"}（いい＝true・いらない＝false）
+    func judgeRec(ideaID: String, itemID: String, ok: Bool) async throws {
+        _ = try await postJSON("style/recs/judge", ["idea_id": ideaID, "item_id": itemID, "ok": ok])
+    }
+
+    /// POST /style/recs/refresh {"taste":"cool|cute|both"}（作り直す）
+    func refreshRecs(taste: String) async throws {
+        _ = try await postJSON("style/recs/refresh", ["taste": taste])
+    }
+
+    /// GET /style/me → {"has","updated_at"}（自分の写真があるか）
+    func me() async throws -> Data {
+        try await send(try request("style/me"), timeout: 15)
+    }
+
+    /// POST /style/me（multipart の photo 1 枚。自分の写真を入れ替える）
+    func setMe(jpeg: Data) async throws {
+        var req = try request("style/me")
+        req.httpMethod = "POST"
+        let boundary = "tc-\(UUID().uuidString)"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Self.multipart(boundary: boundary, fields: [], photos: [jpeg])
+        _ = try await send(req, timeout: 60)
+    }
+
+    private func postJSON(_ path: String, _ object: [String: Any]) async throws -> Data {
+        var req = try request(path)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: object)
+        return try await send(req, timeout: 20)
     }
 
     // MARK: - 中の仕組み

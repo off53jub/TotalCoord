@@ -1,4 +1,89 @@
+import PhotosUI
+import UIKit
 import SwiftUI
+
+/// 設定の「自分の写真」（K-TC3。家の PC の GET・POST /style/me）。試着の 1 枚目とおすすめの試着に使う
+struct MeSection: View {
+    @Environment(HomePC.self) private var pc
+    @State private var status: MeStatus?
+    @State private var checked = false
+    @State private var busy = false
+    @State private var message: String?
+    @State private var picked: PhotosPickerItem?
+    @State private var showCamera = false
+
+    var body: some View {
+        Section {
+            if !checked {
+                HStack { Text("確かめています"); Spacer(); ProgressView() }
+            } else if status?.has == true {
+                Label("家の PC に入っています", systemImage: "checkmark.circle")
+                    .foregroundStyle(.green)
+                if let at = status?.updatedAt, !at.isEmpty {
+                    Text("入れた日時: \(at)").font(.footnote).foregroundStyle(.secondary)
+                }
+            } else if status?.has == false {
+                Label("まだ入っていません", systemImage: "person.crop.square")
+                    .foregroundStyle(.orange)
+            } else {
+                Label("家の PC に確かめられませんでした", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            PhotosPicker(selection: $picked, matching: .images) {
+                Label(status?.has == true ? "ライブラリから選んで入れ替える" : "ライブラリから選んで入れる", systemImage: "photo.on.rectangle")
+            }
+            .disabled(busy)
+            if CameraPicker.isAvailable {
+                Button { showCamera = true } label: {
+                    Label(status?.has == true ? "撮って入れ替える" : "撮って入れる", systemImage: "camera")
+                }
+                .disabled(busy)
+            }
+            if busy {
+                HStack(spacing: 10) { ProgressView(); Text("家の PC に送っています") }
+            }
+            if let message {
+                Text(message).font(.footnote)
+            }
+        } header: {
+            Text("自分の写真")
+        } footer: {
+            Text("顔と髪が見える、今の自分の写真を 1 枚。家の PC にしまい、試着の絵を作るときだけ Gemini に渡します。")
+        }
+        .task { await reload() }
+        .onChange(of: picked) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                    await upload(image)
+                }
+                picked = nil
+            }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { image in Task { await upload(image) } }
+                .ignoresSafeArea()
+        }
+    }
+
+    private func reload() async {
+        status = await MeStatus.fetch(pc)
+        checked = true
+    }
+
+    private func upload(_ image: UIImage) async {
+        guard let jpeg = image.jpegForUpload() else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await pc.setMe(jpeg: jpeg)
+            message = "自分の写真を家の PC に入れました。"
+            await reload()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
 
 struct SettingsView: View {
     @Environment(HomePC.self) private var pc
@@ -65,6 +150,10 @@ struct SettingsView: View {
                             .foregroundStyle(resultOK ? .green : .orange)
                             .font(.subheadline)
                     }
+                }
+
+                if pc.hasRecs {
+                    MeSection()
                 }
 
                 Section("写真の扱い") {

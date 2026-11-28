@@ -6,6 +6,8 @@ struct TotalCoordApp: App {
     @State private var wardrobe = WardrobeStore()
     @State private var tryOn = TryOnModel()
     @State private var photos = PhotoStore()
+    @State private var recs = RecsModel()
+    @State private var router = Router()
 
     var body: some Scene {
         WindowGroup {
@@ -14,31 +16,35 @@ struct TotalCoordApp: App {
                 .environment(wardrobe)
                 .environment(tryOn)
                 .environment(photos)
+                .environment(recs)
+                .environment(router)
         }
     }
 }
 
 struct ContentView: View {
     @Environment(HomePC.self) private var pc
-    @State private var tab: Page = .tryOn
-
-    enum Page: Hashable { case wardrobe, tryOn, settings }
+    @Environment(Router.self) private var router
 
     var body: some View {
-        TabView(selection: $tab) {
+        @Bindable var router = router
+        TabView(selection: $router.page) {
+            RecsView()
+                .tabItem { Label("おすすめ", systemImage: "sparkles") }
+                .tag(Router.Page.recs)
             WardrobeView()
                 .tabItem { Label("クローゼット", systemImage: "hanger") }
-                .tag(Page.wardrobe)
+                .tag(Router.Page.wardrobe)
             TryOnView()
                 .tabItem { Label("試着", systemImage: "wand.and.stars") }
-                .tag(Page.tryOn)
+                .tag(Router.Page.tryOn)
             SettingsView()
                 .tabItem { Label("設定", systemImage: "gearshape") }
-                .tag(Page.settings)
+                .tag(Router.Page.settings)
         }
         .onAppear {
             // 初めて開いたとき（家の PC の宛先と鍵がまだ無いとき）は、設定から
-            if !pc.isConfigured { tab = .settings }
+            if !pc.isConfigured { router.page = .settings }
         }
     }
 }

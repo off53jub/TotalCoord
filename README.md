@@ -13,6 +13,14 @@
   失敗は家の PC の status に合わせて出す: login＝「家の PC の Claude のログインが切れています」・limit＝「今日はもう作れません」・failed／timeout＝「今は作れませんでした」。
 - **設定**: 家の PC のアドレスと鍵。LifeLog アプリと同じやり方（下）。
 
+### おすすめ（K-TC3。家の PC の `/hello` の features に `"style-recs"` があるときだけ）
+
+- 「おすすめ」タブ（いちばん左）。上で「かっこいい／かわいい」を切り替える（taste: cool／cute）。案ごとに題・わけ・合わせる手持ち（写真の小さいタイル）・商品のカード。
+- 商品のカード: 「試着する」（合わせる手持ちを先頭から 2 つまで・外せる → `POST /style/tryon` に `use_me=1`・`rec_image`・`wardrobe_id` → 試着タブの待ち画面へ）・「お店で見る」（Safari）・いい／いらない（`POST /style/recs/judge`）。
+- 右上の「作り直す」（かっこいい系・かわいい系・両方）→ `POST /style/recs/refresh`。作っているあいだは「おすすめを作っています（数分）」と出し、15 秒おきに見る。none・failed は say を出す。
+- 設定の「自分の写真」（`GET /style/me` で有無・`POST /style/me` で入れ替え）。試着の 1 枚目は「設定の自分の写真を使う」が初め。
+- `"style-recs"` が無い家の PC では「家の PC が対応していません」。
+
 ### 服の写真（K-TC2。家の PC の `/hello` の features に `"style-photo"` があるときだけ）
 
 - クローゼットを写真のタイル（iPhone で 3 列）にする。写真の無い物は品名のカード。お店の写真でまだ確かめていない物（photo.sure=maybe）には「？」の印。
@@ -42,6 +50,12 @@
 | `GET /style/photo/<id>` | 品の写真（JPEG。K-TC2） |
 | `POST /style/photo/<id>/judge` | `{"ok":true\|false}`（お店の写真が合っているか。K-TC2） |
 | `POST /style/photo/<id>` | multipart の `photo` 1 枚（撮って足す。K-TC2） |
+| `GET /style/recs` | `{"state":"ok\|running\|none\|failed","say","generated_at","ideas":[{"id","taste":"cool\|cute","title","why","pairs_with":[item id…],"items":[{"id","name","shop","price","fit_note","image","page"}]}]}`（K-TC3。アプリは読めない所を飛ばして読む） |
+| `GET /style/recs/image/<file>` | 商品の写真（JPEG。K-TC3） |
+| `POST /style/recs/judge` | `{"idea_id","item_id","ok":true\|false}`（K-TC3） |
+| `POST /style/recs/refresh` | `{"taste":"cool\|cute\|both"}`（K-TC3） |
+| `GET /style/me`・`POST /style/me` | `{"has","updated_at"}`・multipart の `photo` 1 枚（自分の写真。K-TC3） |
+| `POST /style/tryon` の足し | `use_me=1`（1 枚目に自分の写真。photo は 2 枚目からだけ）・`rec_image=<file>`・`wardrobe_id`（0〜2 個。K-TC3） |
 
 ## 組み立てと配信
 
